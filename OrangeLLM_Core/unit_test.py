@@ -4,42 +4,57 @@ import torch.nn as nn
 import time
 from typing import List, Type, Dict, Any, Tuple, Optional, Callable
 
-def data_iter(features, labels, batch_size=8):
-    num_examples = len(features)
+
+def data_iter(features_dict, labels_dict, batch_size=8):
+    """
+    features_dict: dict[str, torch.Tensor]，模型forward的输入参数
+    labels_dict:   dict[str, torch.Tensor]，loss_fn所需的标签/目标，一般为单一key:target
+    两个字典所有value的第0维长度必须相同
+    """
+    num_examples = len(next(iter(features_dict.values())))
     indices = list(range(num_examples))
-    np.random.shuffle(indices)  #样本的读取顺序是随机的
+    np.random.shuffle(indices)
+
     for i in range(0, num_examples, batch_size):
         indexs = torch.LongTensor(indices[i: min(i + batch_size, num_examples)])
-        yield  features.index_select(0, indexs), labels.index_select(0, indexs)
-        
 
-def train_model(model, data_input, data_label, loss_fn, epochs):
-    
-    print(f"\n{type(model).__name__} train log:")
-    for epoch in range(1, epochs + 1):
-        loss_list,metric_list = [],[]
-
-        for features, labels in data_iter(data_input, data_label, 20):
-            predictions = model.forward(features)
-            loss = loss_fn(predictions, labels)
+        batch_features = {
+            k: v.index_select(0, indexs)
+            for k, v in features_dict.items()
+        }
+        batch_labels = {
+            k: v.index_select(0, indexs)
+            for k, v in labels_dict.items()
+        }
+        yield batch_features, batch_labels
                 
+
+def train_model(model, features_dict, labels_dict, forward_params, loss_fn, epochs):
+    print(f"\n{type(model).__name__} train log:")
+
+    for epoch in range(1, epochs + 1):
+        loss_list = []
+
+        for batch_features, batch_labels in data_iter(features_dict, labels_dict, batch_size=20):
+            # features字典解包传给模型
+            predictions = model(**batch_features, **forward_params)
+            # labels字典解包传给损失函数，一般为单一key:target
+            loss = loss_fn(predictions, batch_labels["target"])
+
             # 反向传播求梯度
             loss.backward()
-            
+
             # 梯度下降法更新参数
             with torch.no_grad():
                 for param in model.parameters():
                     param -= 0.01 * param.grad
-                
+
             # 梯度清零
             model.zero_grad()
-                
             loss_list.append(loss.item())
-        
+
         loss = np.mean(loss_list)
-
-        print("epoch =",epoch,"loss = ",loss)
-
+        print(f"epoch = {epoch}, loss = {loss:.4f}")
 
 
 def _get_attr_by_path(module: nn.Module, path: str) -> torch.Tensor:
@@ -63,7 +78,8 @@ def _sync_weights_by_mapping(
     """根据映射字典将基准模型的参数复制到测试模型"""
     with torch.no_grad():
         for ref_path, test_path in weight_mapping.items():
-            ref_tensor = _get_attr_by_path(ref_model, ref_path)
+            # 每个基准类都做了封装，所以需要向下引用actual_client
+            ref_tensor = _get_attr_by_path(ref_model.actual_client, ref_path)
             test_tensor = _get_attr_by_path(test_model, test_path)
 
             if ref_tensor.shape != test_tensor.shape:
@@ -141,7 +157,8 @@ def test_correctness(
     test_classes: List[Type[nn.Module]],
     hyperparams: Dict[str, Any],
     weight_mapping: Dict[str, str],
-    test_input: torch.Tensor,
+    test_input: Dict[str, torch.Tensor],
+    forward_params: Dict[str, Any],
     seed: int = 689,
     device: str = "cpu",
     dtype: torch.dtype = torch.float32,
@@ -153,7 +170,7 @@ def test_correctness(
         ref_class:    基准模型类 (如 nn.Linear)
         test_classes: 测试模型类列表 (如 [Linear_by_handcode, Linear_by_pytorch_kernal])
         hyperparams:  超参数字典，可直接解包用于实例化模型 (如 {'in_features': 8, 'out_features': 4, 'bias': True})
-        test_input:   测试输入张量
+        test_input:   测试输入张量的字典
         seed:         随机种子
         device:       设备
         dtype:        数据类型
@@ -164,19 +181,19 @@ def test_correctness(
     ref_model, test_models = _instantiate_and_sync(
         ref_class, test_classes, hyperparams, seed, True, weight_mapping, device, dtype
     )
-    test_input = test_input.to(device).to(dtype)
+    test_input = {k: v.to(device=device, dtype=dtype) for k, v in test_input.items()}
 
     results = {}
 
     # 基准模型前向传播
     with torch.no_grad():
-        ref_out = ref_model(test_input)
+        ref_out = ref_model(**test_input, **forward_params)
     results[ref_class.__name__] = ref_out
 
     # 测试模型前向传播
     for cls, model in zip(test_classes, test_models):
         with torch.no_grad():
-            out = model(test_input)
+            out = model(**test_input, **forward_params)
         results[cls.__name__] = out
 
     return results
@@ -228,7 +245,8 @@ def test_efficiency(
     test_classes: List[Type[nn.Module]],
     hyperparams: Dict[str, Any],
     weight_mapping: Dict[str, str],
-    test_input: torch.Tensor,
+    test_input: Dict[str, torch.Tensor],
+    forward_params: Dict[str, Any],
     seed: int = 689,
     device: str = "cpu",
     dtype: torch.dtype = torch.float32,
@@ -242,7 +260,7 @@ def test_efficiency(
         ref_class:    基准模型类
         test_classes: 测试模型类列表
         hyperparams:  超参数字典
-        test_input:   测试输入张量
+        test_input:   测试输入张量的字典
         seed:         随机种子
         device:       设备 ("cpu" 或 "cuda:0")
         dtype:        数据类型
@@ -255,7 +273,7 @@ def test_efficiency(
     ref_model, test_models = _instantiate_and_sync(
         ref_class, test_classes, hyperparams, seed, True, weight_mapping, device, dtype
     )
-    test_input = test_input.to(device).to(dtype)
+    test_input = {k: v.to(device=device, dtype=dtype) for k, v in test_input.items()}
 
     all_models = [(ref_class.__name__, ref_model)] + [
         (cls.__name__, model) for cls, model in zip(test_classes, test_models)
@@ -267,7 +285,7 @@ def test_efficiency(
         # 预热
         with torch.no_grad():
             for _ in range(warmup_iters):
-                _ = model(test_input)
+                _ = model(**test_input, **forward_params)
 
         # GPU 需要同步
         if "cuda" in device:
@@ -277,7 +295,7 @@ def test_efficiency(
         start = time.perf_counter()
         with torch.no_grad():
             for _ in range(timing_iters):
-                _ = model(test_input)
+                _ = model(**test_input, **forward_params)
 
         if "cuda" in device:
             torch.cuda.synchronize()
@@ -352,9 +370,10 @@ def test_fitting(
     ref_class: Type[nn.Module],
     test_classes: List[Type[nn.Module]],
     hyperparams: Dict[str, Any],
-    train_X: torch.Tensor,
-    train_y: torch.Tensor,
-    val_X: torch.Tensor,
+    train_X: Dict[str, torch.Tensor],
+    train_y: Dict[str, torch.Tensor],
+    val_X: Dict[str, torch.Tensor],
+    forward_params: Dict[str, Any],
     loss_fn: nn.Module,
     epochs: int = 10,
     seed: int = 689,
@@ -368,10 +387,9 @@ def test_fitting(
         ref_class:    基准模型类
         test_classes: 测试模型类列表
         hyperparams:  超参数字典
-        train_X:      训练集输入
-        train_y:      训练集标签
-        val_X:        验证集输入
-        val_y:        验证集标签
+        train_X:      训练集输入的字典
+        train_y:      训练集标签的字典
+        val_X:        验证集输入的字典
         loss_fn:      损失函数
         lr:           学习率
         epochs:       训练轮数
@@ -386,9 +404,9 @@ def test_fitting(
             - 'val_labels':  验证集真实标签（仅返回一次，所有模型共享）
     """
     # 数据迁移到设备
-    train_X = train_X.to(device).to(dtype)
-    train_y = train_y.to(device).to(dtype)
-    val_X = val_X.to(device).to(dtype)
+    train_X = {k: v.to(device=device, dtype=dtype) for k, v in train_X.items()}
+    train_y = {k: v.to(device=device, dtype=dtype) for k, v in train_y.items()}
+    val_X = {k: v.to(device=device, dtype=dtype) for k, v in val_X.items()}
 
     # 实例化所有模型（各自独立初始化，不同步权重）
     all_models = []
@@ -402,21 +420,17 @@ def test_fitting(
         model = cls(**hyperparams).to(dtype).to(device)
         all_models.append((cls.__name__, model))
 
-    # 数据迁移到设备
-    train_X = train_X.to(device).to(dtype)
-    train_y = train_y.to(device).to(dtype)
-    val_X = val_X.to(device).to(dtype)
 
     # 训练所有模型
     for name, model in all_models:
-        train_model(model, train_X, train_y, loss_fn, epochs)
+        train_model(model, train_X, train_y, forward_params, loss_fn, epochs)
         model.eval()
 
     # 验证集前向传播
     results = {}
     for name, model in all_models:
         with torch.no_grad():
-            preds = model(val_X)
+            preds = model(**val_X, **forward_params)
         results[name] = {
             "predictions": preds
         }

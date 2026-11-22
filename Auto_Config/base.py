@@ -1,11 +1,12 @@
 # modules/base.py
 import torch.nn as nn
+from typing import TYPE_CHECKING, Any
 
-class AutoCfgModule(nn.Module):
+class AutoCfgModule():
     """多版本自动配置统一基类"""
     
     implement_register = {}
-    current_implement_id = None 
+    current_implement_id = None
 
     def __new__(cls, *args, **kwargs):
         if cls.current_implement_id:
@@ -15,6 +16,7 @@ class AutoCfgModule(nn.Module):
             return current_implement_cls(*args, **kwargs)
         else:
             raise TypeError(" 定义模块时未引入当前所配置的名称")
+
 
 
 def AutoCfgFunctional(cfg_key, registry, *args, **kwargs):
