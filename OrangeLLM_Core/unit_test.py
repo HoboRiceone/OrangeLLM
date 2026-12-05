@@ -47,7 +47,7 @@ def train_model(model, features_dict, labels_dict, forward_params, loss_fn, epoc
             # 梯度下降法更新参数
             with torch.no_grad():
                 for param in model.parameters():
-                    param -= 0.01 * param.grad
+                    param -= 0.0001 * param.grad
 
             # 梯度清零
             model.zero_grad()
@@ -57,38 +57,38 @@ def train_model(model, features_dict, labels_dict, forward_params, loss_fn, epoc
         print(f"epoch = {epoch}, loss = {loss:.4f}")
 
 
-def _get_attr_by_path(module: nn.Module, path: str) -> torch.Tensor:
-    """根据点分路径字符串递归获取模块中的属性（支持深层嵌套）"""
-    attrs = path.split(".")
-    obj = module
-    for attr in attrs:
-        if not hasattr(obj, attr):
-            raise AttributeError(
-                f"模块 {type(obj).__name__} 中不存在属性 '{attr}'，"
-                f"完整路径: '{path}'，已解析到: {type(obj).__name__}"
-            )
-        obj = getattr(obj, attr)
-    return obj
+# def _get_attr_by_path(module: nn.Module, path: str) -> torch.Tensor:
+#     """根据点分路径字符串递归获取模块中的属性（支持深层嵌套）"""
+#     attrs = path.split(".")
+#     obj = module
+#     for attr in attrs:
+#         if not hasattr(obj, attr):
+#             raise AttributeError(
+#                 f"模块 {type(obj).__name__} 中不存在属性 '{attr}'，"
+#                 f"完整路径: '{path}'，已解析到: {type(obj).__name__}"
+#             )
+#         obj = getattr(obj, attr)
+#     return obj
 
 
-def _sync_weights_by_mapping(
-    ref_model: nn.Module,
-    test_model: nn.Module,
-    weight_mapping: Dict[str, str]) -> None:
-    """根据映射字典将基准模型的参数复制到测试模型"""
-    with torch.no_grad():
-        for ref_path, test_path in weight_mapping.items():
-            # 每个基准类都做了封装，所以需要向下引用actual_client
-            ref_tensor = _get_attr_by_path(ref_model.actual_client, ref_path)
-            test_tensor = _get_attr_by_path(test_model, test_path)
+# def _sync_weights_by_mapping(
+#     ref_model: nn.Module,
+#     test_model: nn.Module,
+#     weight_mapping: Dict[str, str]) -> None:
+#     """根据映射字典将基准模型的参数复制到测试模型"""
+#     with torch.no_grad():
+#         for ref_path, test_path in weight_mapping.items():
+#             # 每个基准类都做了封装，所以需要向下引用actual_client
+#             ref_tensor = _get_attr_by_path(ref_model.actual_client, ref_path)
+#             test_tensor = _get_attr_by_path(test_model, test_path)
 
-            if ref_tensor.shape != test_tensor.shape:
-                raise ValueError(
-                    f"参数形状不匹配！\n"
-                    f"  基准 [{ref_path}]: {ref_tensor.shape}\n"
-                    f"  测试 [{test_path}]: {test_tensor.shape}"
-                )
-            test_tensor.copy_(ref_tensor)
+#             if ref_tensor.shape != test_tensor.shape:
+#                 raise ValueError(
+#                     f"参数形状不匹配！\n"
+#                     f"  基准 [{ref_path}]: {ref_tensor.shape}\n"
+#                     f"  测试 [{test_path}]: {test_tensor.shape}"
+#                 )
+#             test_tensor.copy_(ref_tensor)
 
 
 def _instantiate_and_sync(
@@ -97,7 +97,7 @@ def _instantiate_and_sync(
     hyperparams: Dict[str, Any],
     seed: int,
     sync_weights: bool = True,
-    weight_mapping: Optional[Dict[str, str]] = None,
+    weight_mapping: Callable = None,
     device: str = "cpu",
     dtype: torch.dtype = torch.float32) -> Tuple[nn.Module, List[nn.Module]]:
     """
@@ -110,10 +110,7 @@ def _instantiate_and_sync(
         sync_weights:   是否进行参数同步
                         - True:  执行同步（默认）
                         - False: 跳过同步，各模型保持独立随机初始化
-        weight_mapping: 参数路径映射字典 {ref_path: test_path}
-                        - 当 sync_weights=True 时生效
-                        - 若为 None: 自动按同名属性同步 weight/bias
-                        - 若为 dict: 严格按映射同步
+        weight_mapping: 参数路径映射函数，由测试模块调用方定义基类与测试类之间的参数映射方式
         seed:           随机种子
         device:         设备
         dtype:          数据类型
@@ -131,15 +128,8 @@ def _instantiate_and_sync(
 
     # 2. 仅在 sync_weights=True 时执行同步
     if sync_weights:
-        if weight_mapping is None:
-            # 默认行为：自动按 named_parameters 同名匹配
-            effective_mapping = {name: name for name, _ in ref_model.named_parameters()}
-        else:
-            effective_mapping = weight_mapping
-
-        if effective_mapping:
-            for model in test_models:
-                _sync_weights_by_mapping(ref_model, model, effective_mapping)
+        for model in test_models:
+            weight_mapping(ref_model, model)
 
     # 3. 设置 eval 模式
     ref_model.eval()
@@ -156,7 +146,7 @@ def test_correctness(
     ref_class: Type[nn.Module],
     test_classes: List[Type[nn.Module]],
     hyperparams: Dict[str, Any],
-    weight_mapping: Dict[str, str],
+    weight_mapping: Callable,
     test_input: Dict[str, torch.Tensor],
     forward_params: Dict[str, Any],
     seed: int = 689,
@@ -244,7 +234,7 @@ def test_efficiency(
     ref_class: Type[nn.Module],
     test_classes: List[Type[nn.Module]],
     hyperparams: Dict[str, Any],
-    weight_mapping: Dict[str, str],
+    weight_mapping: Callable,
     test_input: Dict[str, torch.Tensor],
     forward_params: Dict[str, Any],
     seed: int = 689,
@@ -373,7 +363,8 @@ def test_fitting(
     train_X: Dict[str, torch.Tensor],
     train_y: Dict[str, torch.Tensor],
     val_X: Dict[str, torch.Tensor],
-    forward_params: Dict[str, Any],
+    train_forward_params: Dict[str, Any],
+    val_forward_params: Dict[str, Any],
     loss_fn: nn.Module,
     epochs: int = 10,
     seed: int = 689,
@@ -423,14 +414,14 @@ def test_fitting(
 
     # 训练所有模型
     for name, model in all_models:
-        train_model(model, train_X, train_y, forward_params, loss_fn, epochs)
+        train_model(model, train_X, train_y, train_forward_params, loss_fn, epochs)
         model.eval()
 
     # 验证集前向传播
     results = {}
     for name, model in all_models:
         with torch.no_grad():
-            preds = model(**val_X, **forward_params)
+            preds = model(**val_X, **val_forward_params)
         results[name] = {
             "predictions": preds
         }

@@ -200,7 +200,12 @@ if __name__ == "__main__":
     """
     单元测试: 计算正确性验证 及 计算效率对比
     """
-    weight_mapping = {"weight": "weight", "bias": "bias"}
+    def weight_mapping(baseline, candidate):
+        with torch.no_grad():
+            candidate.weight.copy_(baseline.actual_client.weight)
+            if baseline.actual_client.bias is not None:
+                candidate.bias.copy_(baseline.actual_client.bias)
+
     test_models = {"baseline": Linear_pytorch,
                    "candidates": [Linear_by_handcode, Linear_by_pytorch_kernal]}
     ########################################################################################
@@ -214,7 +219,6 @@ if __name__ == "__main__":
     test_seed = 44
 
     model_hyperparams = {"num_in_features": test_in_dim, "num_out_features": test_out_dim, "enable_bias": True}
-    weight_mapping = {"weight": "weight", "bias": "bias"}
     test_input = {'x': test_input_x}
     test_result= test_correctness(test_models["baseline"], 
                      test_models["candidates"],
@@ -304,7 +308,7 @@ if __name__ == "__main__":
                             test_models["candidates"] ,
                             model_hyperparams,
                             test_X_train_input, test_y_train_input, test_X_val_input,
-                            {}, 
+                            {}, {},
                             nn.MSELoss())
 
     print("\n验证集真实label:\n", test_y_val.T)
