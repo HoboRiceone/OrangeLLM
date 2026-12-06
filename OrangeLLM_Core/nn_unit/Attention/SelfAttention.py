@@ -7,7 +7,7 @@ from Auto_Config.base import AutoCfgModule
 from Auto_Config.global_config_reader import global_cfg
 from abc import ABC, abstractmethod
 from OrangeLLM_Core.nn_unit.MLP.Linear import Linear
-from OrangeLLM_Core.functional.activation.SoftMax import softmax
+from OrangeLLM_Core.nn_unit.functional.activation.SoftMax import softmax
 from OrangeLLM_Core.unit_test import test_correctness, test_efficiency, test_fitting
 
 
@@ -18,7 +18,7 @@ class SelfAttention_implement_base(ABC, nn.Module):
                  enable_qkv_proj_bias: bool = True,
                  device = None,
                  dtype = None) -> None:
-        """初始化线性层，创建权重参数，并按需创建偏置参数。
+        """SelfAttention模块基类。
 
         Args:
             num_hidden_dim: 隐藏层维度大小
@@ -124,6 +124,84 @@ class SelfAttention_by_handcode(SelfAttention_implement_base):
 
         return output
 
+    
+class SelfAttention_by_pytorch_kernal(SelfAttention_implement_base):
+    def __init__(self, 
+                 num_hidden_dim: int, 
+                 enable_qkv_proj_bias: bool = True,
+                 device = None,
+                 dtype = None) -> None:
+        """初始化SelfAttention, 及各个子模块
+
+        Args:
+            num_hidden_dim: 隐藏层维度大小
+            enable_qkv_proj_bias: QKV的投影矩阵是否带bias
+            device: 参数所在设备。
+            dtype: 参数数据类型。
+        """
+        superargs = locals()
+        superargs = {k: v for k, v in superargs.items() if not k.startswith("__") and k != "self"}
+        super().__init__(**superargs)
+
+        self.data_kwargs = {"device": device, "dtype": dtype}
+        self.num_hidden_dim = num_hidden_dim
+        self.wq = Linear(num_in_features = self.num_hidden_dim, 
+                         num_out_features = self.num_hidden_dim, 
+                         enable_bias = enable_qkv_proj_bias, 
+                         **self.data_kwargs)
+        self.wk = Linear(num_in_features = self.num_hidden_dim, 
+                         num_out_features = self.num_hidden_dim, 
+                         enable_bias = enable_qkv_proj_bias, 
+                         **self.data_kwargs)
+        self.wv = Linear(num_in_features = self.num_hidden_dim, 
+                         num_out_features = self.num_hidden_dim, 
+                         enable_bias = enable_qkv_proj_bias, 
+                         **self.data_kwargs)
+
+        # self.init_weights()
+
+    def init_weights(self):
+        pass
+
+    def forward(self, 
+                h: torch.Tensor,
+                key_padding_mask: Optional[torch.Tensor] = None,
+                is_causal: bool = False) -> torch.Tensor:
+        """运行 SelfAttention 运算。
+
+        Args:
+            h: 输入张量，形状应为 (batch, seq_len, num_hidden_dim)
+            key_padding_mask: 形状为 (batch, seq_len) 的布尔掩码，True 表示该位置为 padding，需要被忽略
+            is_causal: 是否使用因果掩码，防止关注未来位置
+
+        Returns:
+            输出张量，形状为 (batch, seq_len, num_hidden_dim)
+        """
+        batch_size, seq_len, _= h.shape
+        
+        q = self.wq(h)
+        k = self.wk(h)
+        v = self.wv(h)
+
+        # if use_kv_cache:
+        #     pass
+
+        bool_mask = None
+        if is_causal:
+            causal_mask = torch.triu(torch.ones(batch_size, k.shape[-2], k.shape[-2], **self.data_kwargs), diagonal=1)
+            causal_mask = (causal_mask == 1)
+            bool_mask = causal_mask
+
+        if key_padding_mask is not None:
+            key_padding_mask = key_padding_mask.unsqueeze(1)
+            bool_mask = torch.logical_or(causal_mask, key_padding_mask) if bool_mask is not None else key_padding_mask
+
+        bool_mask = torch.logical_not(bool_mask)
+        output = torch.nn.functional.scaled_dot_product_attention(q, k, v, bool_mask)
+
+        return output
+
+
 class SelfAttention_by_pytorch(SelfAttention_implement_base):
     def __init__(
         self,
@@ -184,6 +262,7 @@ class SelfAttention(AutoCfgModule, SelfAttention_implement_base):
     
     implement_register = {
         "basic_by_handcode": SelfAttention_by_handcode,
+        "speedup_by_pytorch_kernal": SelfAttention_by_pytorch_kernal,
         "standard_pytorch": SelfAttention_by_pytorch
     }
 
@@ -216,7 +295,7 @@ if __name__ == "__main__":
 
     
     test_models = {"baseline": SelfAttention_by_pytorch,
-                   "candidates": [SelfAttention_by_handcode]}
+                   "candidates": [SelfAttention_by_pytorch_kernal, SelfAttention_by_handcode]}
     ########################################################################################
     print("\n计算正确性测试")
 
@@ -298,11 +377,12 @@ if __name__ == "__main__":
         candidate_out = test_result[candidate_name]
         print(f"测试模型: {candidate_name} 耗时:{candidate_out:.8f} \n")
     ########################################################################################
-    print("\n拟合正确性测试")
+    # pytorch的MHA的机制和单头的机制不完全一致，计算图需要考虑W_O投影的存在，所以反向传播过程会有相当的差异
+    print("\n拟合正确性测试") 
 
     test_hidden_dim = 1024
     test_sequence_len = 32 
-    test_batch_size = 128   
+    test_batch_size = 20   
     test_dtype = torch.float32
 
     # 构造padding mask
@@ -344,7 +424,7 @@ if __name__ == "__main__":
                             test_X_train_input, test_y_train_input, test_X_val_input,
                             train_forward_params, val_forward_params,
                             nn.MSELoss(),
-                            100)
+                            epochs = 10, lr = 1)
 
     print("\n验证集真实label:\n", test_y_val.T)
     baseline_name =  test_models["baseline"].__name__

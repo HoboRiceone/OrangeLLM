@@ -29,7 +29,7 @@ def data_iter(features_dict, labels_dict, batch_size=8):
         yield batch_features, batch_labels
                 
 
-def train_model(model, features_dict, labels_dict, forward_params, loss_fn, epochs):
+def train_model(model, features_dict, labels_dict, forward_params, loss_fn, epochs, lr):
     print(f"\n{type(model).__name__} train log:")
 
     for epoch in range(1, epochs + 1):
@@ -47,7 +47,7 @@ def train_model(model, features_dict, labels_dict, forward_params, loss_fn, epoc
             # 梯度下降法更新参数
             with torch.no_grad():
                 for param in model.parameters():
-                    param -= 0.0001 * param.grad
+                    param -= lr * param.grad
 
             # 梯度清零
             model.zero_grad()
@@ -367,6 +367,7 @@ def test_fitting(
     val_forward_params: Dict[str, Any],
     loss_fn: nn.Module,
     epochs: int = 10,
+    lr: float = 0.001,
     seed: int = 689,
     device: str = "cpu",
     dtype: torch.dtype = torch.float32,
@@ -382,8 +383,8 @@ def test_fitting(
         train_y:      训练集标签的字典
         val_X:        验证集输入的字典
         loss_fn:      损失函数
-        lr:           学习率
         epochs:       训练轮数
+        lr:           学习率
         seed:         随机种子
         device:       设备
         dtype:        数据类型
@@ -414,7 +415,7 @@ def test_fitting(
 
     # 训练所有模型
     for name, model in all_models:
-        train_model(model, train_X, train_y, train_forward_params, loss_fn, epochs)
+        train_model(model, train_X, train_y, train_forward_params, loss_fn, epochs, lr)
         model.eval()
 
     # 验证集前向传播
