@@ -1,0 +1,26 @@
+# Python 缓存与虚拟环境
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.venv/
+venv/
+env/
+
+# IDE 配置 (VSCode / PyCharm)
+.vscode/
+.idea/
+
+# 操作系统垃圾文件
+.DS_Store
+Thumbs.db
+
+# 环境变量文件 (防止密码泄露)
+.env
+
+# Jupyter Notebook 检查点
+.ipynb_checkpoints
+
+# 测试用脚本
+dev_test_ground.ipynb
+dev_test_ground.py

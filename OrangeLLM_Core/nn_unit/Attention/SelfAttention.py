@@ -257,7 +257,7 @@ class SelfAttention_by_pytorch(SelfAttention_implement_base):
         return attn_output
 
 class SelfAttention(AutoCfgModule, SelfAttention_implement_base):
-    # 显式绑定：该模块的版本由全局配置控制，或者在特别指定
+    # 统一入口类，显式绑定具体底层实现：该模块的版本由全局配置控制，或者在此处特别指定
     current_implement_id = global_cfg["implement_version"]
     
     implement_register = {
