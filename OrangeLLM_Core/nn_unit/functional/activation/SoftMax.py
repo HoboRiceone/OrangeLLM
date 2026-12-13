@@ -5,7 +5,6 @@ from Auto_Config.global_config_reader import global_cfg
 from OrangeLLM_Core.unit_test import test_correctness_F, test_efficiency_F
 
 
-
 def softmax_by_handcode(input: torch.Tensor, dim: int = -1) -> torch.Tensor:
     input_shift = input - input.max(dim = dim, keepdim = True).values
     input_exp = torch.exp(input_shift)
